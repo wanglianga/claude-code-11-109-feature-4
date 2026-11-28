@@ -60,6 +60,29 @@ describe('应用真实启动链路（jsdom + fake-indexeddb）', () => {
     expect(stored!.pages).toHaveLength(18);
     expect(stored!.plan).not.toBeNull();
     expect(stored!.plan!.stats.totalMinutes).toBe(21);
+    // 索引随自动保存一起落盘，重开可恢复
+    expect(stored!.index.entries).toHaveLength(5);
+    expect(stored!.index.columnLines).toBe(10);
+  });
+
+  it('索引随工程保存后重开：词条编号、排序键与引用锚点完整恢复', async () => {
+    await resetDatabase();
+    const doc = createProject('索引恢复工程');
+    await putProject(doc);
+    localStorage.setItem('activeProjectId', doc.id);
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await renderAndWaitReady(root, container);
+    const text = container.textContent ?? '';
+    expect(text).toContain('术语索引');
+    expect(text).toContain('书帖');
+    expect(text).toContain('锚点：');
+    // 重开后的文档索引与保存前等价（编号独立、引用不失效）
+    const stored = await getProject(doc.id);
+    expect(stored!.index.entries.map((e) => e.number)).toEqual([1, 2, 3, 4, 5]);
   });
 
   it('残留 saveInProgress=true 时重新挂载出现保存中断恢复提示', async () => {

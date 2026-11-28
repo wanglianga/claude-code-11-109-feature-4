@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { getAllExports, deleteExport, type StoredExport } from '../db/indexeddb';
+import { validateIndex } from '../domain/indexing';
 import { validatePlan } from '../domain/validate';
 import { useProject } from '../state/ProjectContext';
 
@@ -30,6 +31,12 @@ export function ProofPanel() {
     () => (doc.plan ? validatePlan(doc.plan) : null),
     [doc.plan],
   );
+  const indexCheck = useMemo(() => validateIndex(doc), [doc]);
+  const indexErrorCount =
+    indexCheck.references.length +
+    indexCheck.seeAlso.length +
+    indexCheck.emptyEntries.length;
+  const canConfirm = Boolean(validation?.ok) && indexErrorCount === 0;
 
   const currentFingerprint = doc.confirmedSnapshot?.fingerprint ?? null;
   const staleAfterConfirm = doc.proofStatus === 'pending-review';
@@ -87,6 +94,11 @@ export function ProofPanel() {
               工时 {doc.plan?.stats.totalMinutes} 分钟
               {doc.timeLimit === null ? '（无上限）' : ` ≤ 上限 ${doc.timeLimit} 分钟`}
             </li>
+            <li className={indexErrorCount === 0 ? 'ok' : 'bad'}>
+              索引引用与参见完整：{indexErrorCount === 0 ? '通过' : `${indexErrorCount} 项问题`}
+              {indexCheck.references.length > 0 &&
+                `（${indexCheck.references[0].message}${indexCheck.references.length > 1 ? '…' : ''}）`}
+            </li>
           </ul>
           {!validation.ok && (
             <div className="validation-errors" role="alert">
@@ -111,8 +123,9 @@ export function ProofPanel() {
         <button
           type="button"
           className="btn btn--primary"
-          disabled={!validation?.ok}
+          disabled={!canConfirm}
           onClick={() => dispatch({ type: 'confirmProof' })}
+          title={indexErrorCount > 0 ? '索引存在失效引用/参见问题，修复前不能确认校样' : ''}
         >
           确认校样定稿
         </button>

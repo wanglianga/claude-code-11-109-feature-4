@@ -37,7 +37,7 @@ function harness(children: ReactNode) {
 }
 
 describe('应用组件树冒烟渲染', () => {
-  it('首屏完整渲染：四大面板、18 页卡片与页位公式说明', () => {
+  it('首屏完整渲染：四大面板、索引区、18 页卡片与页位公式说明', () => {
     const html = renderToString(harness(<AppLayout />));
     expect(html).toContain('本地拼版工作台');
     expect(html).toContain('正文与顺序');
@@ -55,5 +55,13 @@ describe('应用组件树冒烟渲染', () => {
     expect(html).toContain('2+2k');
     // 背面翻转固定说明
     expect(html).toContain('翻转');
+    // 正文之后的索引：词条、锚点与两栏预览都在首屏
+    expect(html).toContain('术语索引');
+    expect(html).toContain('锚点：');
+    expect(html).toContain('两栏预览');
+    expect(html).toContain('书帖');
+    expect(html).toContain('左栏断点');
+    // 顺排算例：左右栏行数与留白出现在预览页头
+    expect(html).toContain('行，每栏');
   });
 });

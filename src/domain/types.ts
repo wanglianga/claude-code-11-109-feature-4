@@ -8,6 +8,15 @@ export interface LogicPage {
   title: string;
   /** 正文段落（样页文字） */
   body: string;
+  /** 页内锚点：索引引用可以绑定到页内的具体位置（一页可多个） */
+  anchors: PageAnchor[];
+}
+
+/** 页内锚点：编号稳定，跨重排/重开不变；删除后指向它的索引引用变为失效引用 */
+export interface PageAnchor {
+  id: string;
+  /** 显示名称，可改名而不影响引用身份 */
+  label: string;
 }
 
 /** 印刷面：一张双面纸的正面或背面 */
@@ -104,6 +113,44 @@ export interface ProofSnapshot {
   confirmedAt: number;
 }
 
+/** 一条索引引用：绑定稳定正文页 id + 页内锚点 id，页码永远由当前正文顺序派生 */
+export interface IndexReference {
+  /** 引用自身身份，便于定位与删除 */
+  id: string;
+  pageId: string;
+  anchorId: string;
+}
+
+/** 一个索引词条：独立编号 + 显示词 + 排序键；同名不同编号互不合并 */
+export interface IndexEntry {
+  id: string;
+  /** 词条独立编号（创建时分配，排序/重排/删词都不会复用或改写其它词条编号） */
+  number: number;
+  /** 显示词 */
+  display: string;
+  /** 排序键（决定索引排序，可与显示词不同） */
+  sortKey: string;
+  /** 可选的编辑说明（算例复现时用真实文本体现条目高度） */
+  note: string;
+  /** 可多锚点：每条引用指向正文某页的某个锚点 */
+  refs: IndexReference[];
+  /** 参见其它词条（按词条 id）；不得成环、不得悬空 */
+  seeAlso: string[];
+}
+
+/** 索引分栏方式：顺排（装满再换栏）或平衡（枚举同页合法断点） */
+export type IndexLayoutMode = 'sequential' | 'balanced';
+
+/** 正文之后的索引：自身不参与正文编号，也不作为索引引用对象 */
+export interface BodyIndex {
+  entries: IndexEntry[];
+  layoutMode: IndexLayoutMode;
+  /** 每栏可容纳行数（字号与栏宽固定，栏高可设） */
+  columnLines: number;
+  /** 下一个要分配的独立词条编号；删词后不复用，保证编号独立 */
+  nextEntryNumber: number;
+}
+
 /** IndexedDB 中持久化的工程文档 */
 export interface ProjectDocument {
   id: string;
@@ -116,6 +163,8 @@ export interface ProjectDocument {
   timeLimit: number | null;
   strategy: PlanStrategy;
   plan: ImpositionPlan | null;
+  /** 正文之后的索引（随工程保存/恢复） */
+  index: BodyIndex;
   proofStatus: ProofStatus;
   /** 已确认校样的快照；计划转待重审后仍保留，用于说明旧文件对应旧内容 */
   confirmedSnapshot: ProofSnapshot | null;

@@ -1,12 +1,16 @@
 import { computeFingerprint } from '../domain/fingerprint';
+import { seeAlsoCyclePath } from '../domain/indexing';
 import { createPlan } from '../domain/planner';
 import type {
+  IndexEntry,
+  IndexLayoutMode,
+  IndexReference,
   LogicPage,
   PlanStrategy,
   ProjectDocument,
   ProofStatus,
 } from '../domain/types';
-import { validatePlan } from '../domain/validate';
+import { validateForProof } from '../domain/validate';
 import { createBlankPage, createId } from '../db/project';
 
 export type ProjectAction =
@@ -17,6 +21,21 @@ export type ProjectAction =
   | { type: 'deletePage'; pageId: string }
   | { type: 'updatePage'; pageId: string; patch: Partial<Pick<LogicPage, 'title' | 'body'>> }
   | { type: 'movePage'; fromIndex: number; toIndex: number }
+  | { type: 'addAnchor'; pageId: string; label: string }
+  | { type: 'renameAnchor'; pageId: string; anchorId: string; label: string }
+  | { type: 'deleteAnchor'; pageId: string; anchorId: string }
+  | { type: 'addEntry'; display: string; sortKey: string }
+  | {
+      type: 'updateEntry';
+      entryId: string;
+      patch: Partial<Pick<IndexEntry, 'display' | 'sortKey' | 'note'>>;
+    }
+  | { type: 'deleteEntry'; entryId: string }
+  | { type: 'addRef'; entryId: string; pageId: string; anchorId: string }
+  | { type: 'removeRef'; entryId: string; refId: string }
+  | { type: 'setSeeAlso'; entryId: string; targetIds: string[] }
+  | { type: 'setIndexLayout'; mode: IndexLayoutMode }
+  | { type: 'setColumnLines'; columnLines: number }
   | { type: 'setCopies'; copies: number }
   | { type: 'setBlankLimit'; blankLimit: number }
   | { type: 'setTimeLimit'; timeLimit: number | null }
@@ -122,8 +141,196 @@ export function projectReducer(prev: ReducerResult, action: ProjectAction): Redu
       const order = [...prev.doc.pageOrder];
       const [moved] = order.splice(fromIndex, 1);
       order.splice(toIndex, 0, moved);
+      // 索引引用绑定稳定页 id：正文调序后页码由新顺序重新派生，无需改引用
       return {
         doc: applyContentChange(prev.doc, { pageOrder: order }),
+        confirmError: null,
+      };
+    }
+
+    case 'addAnchor': {
+      const label = action.label.trim();
+      if (!label) return { ...prev, confirmError: '锚点名称不能为空' };
+      const pages = prev.doc.pages.map((p) =>
+        p.id === action.pageId
+          ? { ...p, anchors: [...p.anchors, { id: createId('anchor'), label }] }
+          : p,
+      );
+      return {
+        doc: applyContentChange(prev.doc, { pages }),
+        confirmError: null,
+      };
+    }
+
+    case 'renameAnchor': {
+      const label = action.label.trim();
+      if (!label) return { ...prev, confirmError: '锚点名称不能为空' };
+      const pages = prev.doc.pages.map((p) =>
+        p.id === action.pageId
+          ? {
+              ...p,
+              anchors: p.anchors.map((a) =>
+                a.id === action.anchorId ? { ...a, label } : a,
+              ),
+            }
+          : p,
+      );
+      return {
+        doc: applyContentChange(prev.doc, { pages }),
+        confirmError: null,
+      };
+    }
+
+    case 'deleteAnchor': {
+      // 删锚点不静默修补引用：失效引用保留并在校验里逐条指出，修复前不能确认
+      const pages = prev.doc.pages.map((p) =>
+        p.id === action.pageId
+          ? { ...p, anchors: p.anchors.filter((a) => a.id !== action.anchorId) }
+          : p,
+      );
+      return {
+        doc: applyContentChange(prev.doc, { pages }),
+        confirmError: null,
+      };
+    }
+
+    case 'addEntry': {
+      const display = action.display.trim();
+      if (!display) return { ...prev, confirmError: '词条显示词不能为空' };
+      const number = prev.doc.index.nextEntryNumber;
+      const entry: IndexEntry = {
+        id: createId('entry'),
+        number,
+        display,
+        sortKey: action.sortKey.trim() || display,
+        note: '',
+        refs: [],
+        seeAlso: [],
+      };
+      const index = {
+        ...prev.doc.index,
+        entries: [...prev.doc.index.entries, entry],
+        nextEntryNumber: number + 1,
+      };
+      return {
+        doc: applyContentChange(prev.doc, { index }),
+        confirmError: null,
+      };
+    }
+
+    case 'updateEntry': {
+      const index = {
+        ...prev.doc.index,
+        entries: prev.doc.index.entries.map((e) =>
+          e.id === action.entryId ? { ...e, ...action.patch } : e,
+        ),
+      };
+      return {
+        doc: applyContentChange(prev.doc, { index }),
+        confirmError: null,
+      };
+    }
+
+    case 'deleteEntry': {
+      // 删词时同时清掉指向它的参见，避免留下悬空参见；指向它的引用随词条一起移除
+      const index = {
+        ...prev.doc.index,
+        entries: prev.doc.index.entries
+          .filter((e) => e.id !== action.entryId)
+          .map((e) => ({
+            ...e,
+            seeAlso: e.seeAlso.filter((id) => id !== action.entryId),
+          })),
+      };
+      return {
+        doc: applyContentChange(prev.doc, { index }),
+        confirmError: null,
+      };
+    }
+
+    case 'addRef': {
+      const index = {
+        ...prev.doc.index,
+        entries: prev.doc.index.entries.map((e) => {
+          if (e.id !== action.entryId) return e;
+          const existing = e.refs.find(
+            (r) => r.pageId === action.pageId && r.anchorId === action.anchorId,
+          );
+          if (existing) return e; // 重复页引用：同页同锚点不重复落库
+          const ref: IndexReference = {
+            id: createId('ref'),
+            pageId: action.pageId,
+            anchorId: action.anchorId,
+          };
+          return { ...e, refs: [...e.refs, ref] };
+        }),
+      };
+      return {
+        doc: applyContentChange(prev.doc, { index }),
+        confirmError: null,
+      };
+    }
+
+    case 'removeRef': {
+      const index = {
+        ...prev.doc.index,
+        entries: prev.doc.index.entries.map((e) =>
+          e.id === action.entryId
+            ? { ...e, refs: e.refs.filter((r) => r.id !== action.refId) }
+            : e,
+        ),
+      };
+      return {
+        doc: applyContentChange(prev.doc, { index }),
+        confirmError: null,
+      };
+    }
+
+    case 'setSeeAlso': {
+      const entry = prev.doc.index.entries.find((e) => e.id === action.entryId);
+      if (!entry) return { ...prev, confirmError: '词条不存在' };
+      const targets = [...new Set(action.targetIds)]
+        .map((id) => id.trim())
+        .filter(Boolean);
+      for (const id of targets) {
+        if (id === entry.id) {
+          return { ...prev, confirmError: '参见不能指向词条自身' };
+        }
+        if (!prev.doc.index.entries.some((e) => e.id === id)) {
+          return { ...prev, confirmError: '参见目标不存在（不能悬空）' };
+        }
+        const cycle = seeAlsoCyclePath(prev.doc.index, entry.id, id);
+        if (cycle) {
+          return { ...prev, confirmError: `参见成环：${cycle}` };
+        }
+      }
+      const index = {
+        ...prev.doc.index,
+        entries: prev.doc.index.entries.map((e) =>
+          e.id === action.entryId ? { ...e, seeAlso: targets } : e,
+        ),
+      };
+      return {
+        doc: applyContentChange(prev.doc, { index }),
+        confirmError: null,
+      };
+    }
+
+    case 'setIndexLayout': {
+      if (action.mode === prev.doc.index.layoutMode) return prev;
+      const index = { ...prev.doc.index, layoutMode: action.mode };
+      return {
+        doc: applyContentChange(prev.doc, { index }),
+        confirmError: null,
+      };
+    }
+
+    case 'setColumnLines': {
+      const columnLines = Math.max(1, Math.floor(action.columnLines) || 1);
+      if (columnLines === prev.doc.index.columnLines) return prev;
+      const index = { ...prev.doc.index, columnLines };
+      return {
+        doc: applyContentChange(prev.doc, { index }),
         confirmError: null,
       };
     }
@@ -160,14 +367,15 @@ export function projectReducer(prev: ReducerResult, action: ProjectAction): Redu
       if (!plan) {
         return { ...prev, confirmError: '计划尚未生成，不能确认' };
       }
-      const result = validatePlan(plan);
+      // 计划校验 + 索引校验（失效引用、参见环/悬空、空词条）全部通过才允许定稿
+      const result = validateForProof(prev.doc);
       if (!result.ok) {
-        // 超限不能确认：把全部校验原因返回给界面
         return { ...prev, confirmError: result.errors.join('；') };
       }
       const fingerprint = computeFingerprint({
         pagesInOrder: pagesInOrder(prev.doc),
         copies: prev.doc.copies,
+        index: prev.doc.index,
       });
       const doc: ProjectDocument = {
         ...prev.doc,

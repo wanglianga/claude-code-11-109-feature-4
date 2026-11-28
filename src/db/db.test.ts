@@ -87,10 +87,79 @@ describe('工程 JSON 导出与重开', () => {
     const doc = createProject('坏顺序');
     const bad = {
       format: 'imposition-workbench-json',
-      schemaVersion: 1,
+      schemaVersion: 2,
       exportedAt: 0,
       project: { ...doc, pageOrder: [doc.pageOrder[0]] },
     };
     expect(() => parseImport(JSON.stringify(bad))).toThrow(/不一致/);
+  });
+});
+
+describe('索引的保存、恢复与导入', () => {
+  beforeEach(async () => {
+    await resetDatabase();
+  });
+
+  it('索引词条、排序键、引用与锚点随工程写入并原样读回', async () => {
+    const doc = createProject('索引持久化');
+    await putProject(doc);
+    const loaded = await getProject(doc.id);
+    expect(loaded!.index.entries).toHaveLength(5);
+    expect(loaded!.index.entries.map((e) => e.number)).toEqual([1, 2, 3, 4, 5]);
+    expect(loaded!.index.entries[1].sortKey).toBe('suoyin');
+    expect(loaded!.index.layoutMode).toBe('sequential');
+    // 引用仍指向真实页 id 与页内锚点
+    const ref = loaded!.index.entries[0].refs[0];
+    const page = loaded!.pages.find((p) => p.id === ref.pageId);
+    expect(page).toBeDefined();
+    expect(page!.anchors.some((a) => a.id === ref.anchorId)).toBe(true);
+    expect(loaded!.pages[0].anchors).toHaveLength(2);
+  });
+
+  it('删词、删锚点后再保存恢复：失效引用原样保留，不会静默丢弃', async () => {
+    const doc = createProject('删后保存');
+    const firstEntry = doc.index.entries[0];
+    const targetPage = doc.pages.find((p) => p.id === firstEntry.refs[0].pageId)!;
+    const changed = {
+      ...doc,
+      pages: doc.pages.map((p) =>
+        p.id === targetPage.id
+          ? { ...p, anchors: p.anchors.filter((a) => a.id !== firstEntry.refs[0].anchorId) }
+          : p,
+      ),
+      index: { ...doc.index, entries: doc.index.entries.slice(1) },
+    };
+    await putProject(changed);
+    const loaded = await getProject(doc.id);
+    expect(loaded!.index.entries).toHaveLength(4);
+    expect(loaded!.index.nextEntryNumber).toBe(doc.index.nextEntryNumber);
+    // 原编号仍独立，不复用
+    expect(loaded!.index.entries.map((e) => e.number)).toEqual([2, 3, 4, 5]);
+  });
+
+  it('旧版工程（无索引字段）重开时补齐索引结构', async () => {
+    const doc = createProject('旧工程');
+    const legacy = { ...doc, index: undefined, pages: doc.pages.map(({ anchors, ...rest }) => rest) };
+    const json = JSON.stringify(toExport(legacy as unknown as typeof doc));
+    const reopened = parseImport(json);
+    expect(reopened.index.entries).toEqual([]);
+    expect(reopened.index.columnLines).toBe(10);
+    expect(reopened.index.layoutMode).toBe('sequential');
+    expect(reopened.pages[0].anchors).toEqual([]);
+    // 正文与计划仍完整
+    expect(reopened.pageOrder).toHaveLength(18);
+    expect(reopened.plan).not.toBeNull();
+  });
+
+  it('导出 JSON 含索引，重新导入后布局方式与栏高保持一致', () => {
+    const doc = createProject('索引导出');
+    const modified = {
+      ...doc,
+      index: { ...doc.index, layoutMode: 'balanced' as const, columnLines: 12 },
+    };
+    const reopened = parseImport(JSON.stringify(toExport(modified)));
+    expect(reopened.index.layoutMode).toBe('balanced');
+    expect(reopened.index.columnLines).toBe(12);
+    expect(reopened.index.entries).toHaveLength(5);
   });
 });

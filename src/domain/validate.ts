@@ -1,5 +1,6 @@
 import { pageIdAtSlot } from './imposition';
-import type { ImpositionPlan, ValidationResult } from './types';
+import { validateIndex } from './indexing';
+import type { ImpositionPlan, ProjectDocument, ValidationResult } from './types';
 
 /**
  * 确认前逐册校验：
@@ -128,4 +129,38 @@ export function validatePlan(plan: ImpositionPlan): ValidationResult {
     pageOccurrences,
     blankPositions,
   };
+}
+
+/**
+ * 索引完整性校验（确认校样前必须通过）：
+ * - 引用必须绑定仍存在的正文页与页内锚点，删锚点要指出具体失效引用；
+ * - 参见不得悬空、自指、重复或成环；
+ * - 不得存在无有效引用的词条（避免索引收录空词条）。
+ */
+export function validateIndexForProof(doc: ProjectDocument): {
+  ok: boolean;
+  errors: string[];
+} {
+  const report = validateIndex(doc);
+  const errors = [
+    ...report.references.map((r) => r.message),
+    ...report.seeAlso.map((r) => r.message),
+    ...report.emptyEntries.map(
+      (e) => `词条 ${e.entryNumber}「${e.entryDisplay}」没有任何有效正文引用`,
+    ),
+  ];
+  return { ok: errors.length === 0, errors };
+}
+
+/** 计划校验 + 索引校验合并的确认门槛；任一失败都不能确认校样 */
+export function validateForProof(doc: ProjectDocument): {
+  ok: boolean;
+  errors: string[];
+  plan: ValidationResult | null;
+  index: { ok: boolean; errors: string[] };
+} {
+  const plan = doc.plan ? validatePlan(doc.plan) : null;
+  const index = validateIndexForProof(doc);
+  const errors = [...(plan ? plan.errors : ['计划尚未生成']), ...index.errors];
+  return { ok: errors.length === 0, errors, plan, index };
 }

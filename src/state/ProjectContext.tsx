@@ -18,7 +18,7 @@ import {
   setActiveProjectId,
   type StoredExport,
 } from '../db/indexeddb';
-import { createProject, parseImport, toExport } from '../db/project';
+import { createProject, normalizeDocument, parseImport, toExport } from '../db/project';
 import { computeFingerprint } from '../domain/fingerprint';
 import type { ProjectDocument } from '../domain/types';
 import { pagesInOrder, projectReducer, type ProjectAction } from './reducer';
@@ -71,7 +71,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
                 '检测到上次关闭页面时工程正在写入，已恢复到最近一次完整保存的内容，请核对后继续。',
               );
             }
-            dispatch({ type: 'replace', doc: stored });
+            dispatch({ type: 'replace', doc: normalizeDocument(stored) });
           }
         }
       } catch (err) {
@@ -138,7 +138,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       const stored = await getProject(id);
       if (!stored) throw new Error('工程不存在或已被删除');
       localStorage.setItem('activeProjectId', id);
-      dispatch({ type: 'replace', doc: stored });
+      dispatch({ type: 'replace', doc: normalizeDocument(stored) });
     },
     [],
   );
@@ -188,6 +188,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     const fingerprint = computeFingerprint({
       pagesInOrder: pagesInOrder(doc),
       copies: doc.copies,
+      index: doc.index,
     });
     const record: StoredExport = {
       id: `export_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
